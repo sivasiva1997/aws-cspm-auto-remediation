@@ -1,0 +1,4 @@
+# No third-party dependencies: handlers use only the standard library plus
+# boto3, which is pre-installed in the AWS Lambda Python runtime.
+# Tests use unittest + unittest.mock from the standard library and run
+# without boto3 installed and without AWS credentials.

@@ -1,0 +1,173 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AWS CSPM auto-remediation: Lambda functions triggered by EventBridge
+  (CloudTrail API calls) and AWS Config compliance changes that fix public
+  S3 buckets, world-open security groups, and unencrypted EBS volumes.
+  Deploys in DRY_RUN mode by default - flip the DryRun parameter to
+  "false" only after reviewing the logs.
+
+Parameters:
+  DryRun:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: When true, handlers log intended actions without calling mutating APIs.
+  KmsKeyId:
+    Type: String
+    Default: ""
+    Description: Optional customer-managed KMS key ID/ARN for the encrypted EBS snapshot copy. Empty uses the AWS-managed key.
+  SnsTopicArn:
+    Type: String
+    Default: ""
+    Description: Optional SNS topic ARN for EBS remediation notifications.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 60
+    MemorySize: 256
+    Environment:
+      Variables:
+        DRY_RUN: !Ref DryRun
+        LOG_LEVEL: INFO
+
+Resources:
+  RemediatePublicS3Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cspm-remediate-public-s3
+      Description: Applies S3 Block Public Access when a bucket becomes public.
+      CodeUri: lambda/
+      Handler: remediate_public_s3.lambda_handler
+      Policies:
+        - Statement:
+            - Sid: BlockPublicAccessOnly
+              Effect: Allow
+              Action:
+                - s3:PutBucketPublicAccessBlock
+                - s3:GetBucketPublicAccessBlock
+              Resource: "arn:aws:s3:::*"
+      Events:
+        BucketMadePublic:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.s3"]
+              detail-type: ["AWS API Call via CloudTrail"]
+              detail:
+                eventSource: ["s3.amazonaws.com"]
+                eventName: ["PutBucketAcl", "PutBucketPolicy", "DeletePublicAccessBlock"]
+        ConfigNonCompliant:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.config"]
+              detail-type: ["Config Rules Compliance Change"]
+              detail:
+                configRuleName:
+                  - s3-bucket-public-read-prohibited
+                  - s3-bucket-public-write-prohibited
+                newEvaluationResult:
+                  complianceType: ["NON_COMPLIANT"]
+
+  RemediateOpenSgFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cspm-remediate-open-sg
+      Description: Revokes 0.0.0.0/0 and ::/0 ingress on sensitive ports.
+      CodeUri: lambda/
+      Handler: remediate_open_sg.lambda_handler
+      Policies:
+        - Statement:
+            - Sid: RevokeOpenIngressOnly
+              Effect: Allow
+              Action:
+                - ec2:DescribeSecurityGroups
+                - ec2:RevokeSecurityGroupIngress
+              Resource: "*"
+      Events:
+        IngressAuthorised:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.ec2"]
+              detail-type: ["AWS API Call via CloudTrail"]
+              detail:
+                eventSource: ["ec2.amazonaws.com"]
+                eventName: ["AuthorizeSecurityGroupIngress"]
+        ConfigNonCompliant:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.config"]
+              detail-type: ["Config Rules Compliance Change"]
+              detail:
+                configRuleName: ["restricted-ssh", "restricted-common-ports"]
+                newEvaluationResult:
+                  complianceType: ["NON_COMPLIANT"]
+
+  RemediateUnencryptedEbsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cspm-remediate-unencrypted-ebs
+      Description: >
+        Snapshots an unencrypted volume and copies the snapshot with
+        encryption. Never deletes or detaches the original volume.
+      CodeUri: lambda/
+      Handler: remediate_unencrypted_ebs.lambda_handler
+      Environment:
+        Variables:
+          KMS_KEY_ID: !Ref KmsKeyId
+          SNS_TOPIC_ARN: !Ref SnsTopicArn
+      Policies:
+        - Statement:
+            - Sid: SnapshotAndEncryptedCopyOnly
+              Effect: Allow
+              Action:
+                - ec2:DescribeVolumes
+                - ec2:CreateSnapshot
+                - ec2:CopySnapshot
+                - ec2:CreateTags
+              Resource:
+                - !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                - !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:snapshot/*"
+              # Deliberately no ec2:DeleteVolume / DeleteSnapshot /
+              # DetachVolume: the volume swap and cleanup stay manual.
+              # If KmsKeyId names a customer-managed key, also grant
+              # kms:Encrypt/Decrypt/GenerateDataKey/CreateGrant on that key.
+              # If SnsTopicArn is set, also grant sns:Publish on that topic.
+      Events:
+        VolumeCreated:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.ec2"]
+              detail-type: ["AWS API Call via CloudTrail"]
+              detail:
+                eventSource: ["ec2.amazonaws.com"]
+                eventName: ["CreateVolume"]
+        ConfigNonCompliant:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: ["aws.config"]
+              detail-type: ["Config Rules Compliance Change"]
+              detail:
+                configRuleName: ["encrypted-volumes"]
+                newEvaluationResult:
+                  complianceType: ["NON_COMPLIANT"]
+
+Outputs:
+  RemediatePublicS3FunctionArn:
+    Description: Public S3 remediation Lambda ARN
+    Value: !GetAtt RemediatePublicS3Function.Arn
+  RemediateOpenSgFunctionArn:
+    Description: Open security group remediation Lambda ARN
+    Value: !GetAtt RemediateOpenSgFunction.Arn
+  RemediateUnencryptedEbsFunctionArn:
+    Description: Unencrypted EBS remediation Lambda ARN
+    Value: !GetAtt RemediateUnencryptedEbsFunction.Arn
+  DryRunMode:
+    Description: Current DRY_RUN setting for all functions
+    Value: !Ref DryRun

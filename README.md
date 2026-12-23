@@ -1,81 +1,162 @@
 # AWS CSPM Auto-Remediation
 
-> Multi-account AWS Cloud Security Posture Management (CSPM) with automated detection and remediation, modelled on production cloud-security work. All examples are generic — no confidential employer details or real account IDs are included.
+Event-driven auto-remediation for common AWS cloud security posture (CSPM)
+findings: public S3 buckets, security groups open to the world on sensitive
+ports, and unencrypted EBS volumes. Detection comes from **AWS Config**
+managed rules and **CloudTrail** API calls; remediation is done by three
+small Python **Lambda** functions wired up with **EventBridge** and deployed
+with **AWS SAM**.
 
-## Overview
+Built by **J Siva Jegathesan** — Senior AWS DevOps / Cloud Security Engineer.
+[Portfolio](https://sivasiva1997.github.io) ·
+[LinkedIn](https://www.linkedin.com/in/siva-j) ·
+[GitHub](https://github.com/sivasiva1997)
 
-Cloud misconfigurations — a public S3 bucket, a security group open to the world, an unencrypted volume — are still the most common cause of cloud breaches. This project shows how to continuously detect those issues across many AWS accounts and fix the safe, well-understood ones automatically, while escalating the rest to a human with full context.
-
-It combines AWS-native services (Security Hub, GuardDuty, AWS Config) with event-driven Lambda remediation, so findings are handled in minutes instead of waiting for a weekly report.
+> **Safety first:** the stack deploys with `DRY_RUN=true`. In dry-run mode the
+> handlers log exactly what they *would* do and make no mutating API calls.
+> Review the CloudWatch logs, then redeploy with `DryRun=false`.
 
 ## Architecture
 
-```text
-Member AWS accounts                Security / audit account
----------------------              --------------------------
-AWS Config rules        ──┐
-GuardDuty findings      ──┼──►  Security Hub (aggregation)
-Security Hub standards  ──┘            │
-                                       ▼
-                              EventBridge rules
-                                       │
-                     ┌─────────────────┼─────────────────┐
-                     ▼                 ▼                 ▼
-              Lambda: fix        Lambda: fix        Lambda: alert
-              public S3 / SG     unencrypted EBS    root MFA missing
-                     │                 │                 │
-                     └────────► SNS / ticketing ◄────────┘
+```mermaid
+flowchart LR
+    subgraph Detect
+        CT[CloudTrail API call<br/>PutBucketAcl / AuthorizeSecurityGroupIngress / CreateVolume]
+        CFG[AWS Config managed rules<br/>NON_COMPLIANT]
+    end
+    CT --> EB[Amazon EventBridge]
+    CFG --> EB
+    EB --> L1[Lambda: remediate_public_s3<br/>PutPublicAccessBlock - all true]
+    EB --> L2[Lambda: remediate_open_sg<br/>Revoke 0.0.0.0/0 and ::/0 on<br/>22, 3389, 3306, 5432, 6379, 27017]
+    EB --> L3[Lambda: remediate_unencrypted_ebs<br/>Snapshot, then encrypted<br/>snapshot copy, tag, notify]
+    L3 -. manual volume swap .-> OPS[Engineer]
+    L1 --> CW[CloudWatch Logs<br/>structured JSON]
+    L2 --> CW
+    L3 --> CW
+    L3 -. optional .-> SNS[SNS notification]
 ```
 
-- **AWS Organizations** groups accounts; a delegated administrator account runs Security Hub and Config aggregation.
-- **AWS Config** managed and custom rules evaluate resources continuously and on change.
-- **GuardDuty** adds threat detection (compromised credentials, crypto-mining, exfiltration signals).
-- **Security Hub** normalises findings (ASFF), scores posture against CIS / AWS FSBP benchmarks, and suppresses known exceptions.
-- **EventBridge** routes high-severity, auto-fixable findings to remediation Lambdas; everything else goes to alerting.
+Two trigger paths per finding, on purpose:
 
-## Features / Auto-Remediations
+- **Fast path** — CloudTrail API call via EventBridge (near real-time: the
+  misconfiguration is fixed seconds after it is made).
+- **Safety net** — AWS Config compliance change (`NON_COMPLIANT`), which
+  catches drift that Config evaluates later or resources created before the
+  fast path existed.
 
-| Finding | Detection | Automated response |
-| --- | --- | --- |
-| Public S3 bucket | Config `s3-bucket-public-read-prohibited`, Security Hub | Enable S3 Block Public Access, remove public bucket policy, notify owner |
-| Security group open to 0.0.0.0/0 on SSH/RDP | Config `restricted-ssh`, `restricted-common-ports` | Revoke the offending ingress rule, snapshot the original rule for audit, notify |
-| Unencrypted EBS volume | Config `encrypted-volumes` | Tag and report; schedule encrypted snapshot-copy workflow (no destructive action) |
-| Root account without MFA | Config `root-account-mfa-enabled`, IAM credential report | Immediate high-severity alert — root MFA is never auto-changed |
-| GuardDuty high-severity finding | GuardDuty → Security Hub | Alert with account, resource and finding context; optional isolation runbook |
+## How it works
 
-Safety principles: remediations are idempotent, least-privilege, dry-run capable, fully logged to CloudTrail/CloudWatch, and reversible where possible. Destructive fixes are alert-only by design.
+| Finding | Config rule(s) | Handler | Remediation |
+|---|---|---|---|
+| Public S3 bucket | `s3-bucket-public-read-prohibited`, `s3-bucket-public-write-prohibited` | `lambda/remediate_public_s3.py` | `PutPublicAccessBlock` with all four settings `True`. Idempotent; does not delete policies/ACLs. |
+| World-open security group | `restricted-ssh`, `restricted-common-ports` | `lambda/remediate_open_sg.py` | Revokes only `0.0.0.0/0` / `::/0` ingress covering ports 22, 3389, 3306, 5432, 6379, 27017 (incl. all-traffic rules and port ranges). Public 80/443 and private-CIDR rules are untouched. |
+| Unencrypted EBS volume | `encrypted-volumes` | `lambda/remediate_unencrypted_ebs.py` | Creates a snapshot, copies it with encryption enabled, tags both, optionally notifies via SNS, and reports the manual next steps. |
 
-## Tech Stack
+The full rule list — including detect-and-alert rules that are intentionally
+**not** automated (root MFA, CloudTrail enablement, RDS encryption, …) — is in
+[`config-rules.md`](config-rules.md) / [`config/rules.json`](config/rules.json).
+Event patterns live in [`eventbridge/patterns.json`](eventbridge/patterns.json),
+and a standalone least-privilege policy in
+[`iam/lambda-execution-policy.json`](iam/lambda-execution-policy.json)
+(the SAM template scopes an even narrower policy per function).
 
-- **AWS:** Organizations, Security Hub, GuardDuty, AWS Config, EventBridge, Lambda, SNS, IAM, S3, EC2/EBS
-- **Languages:** Python 3 (boto3) for remediation Lambdas
-- **IaC / deployment:** CloudFormation StackSets (or Terraform) for multi-account rollout
-- **Benchmarks:** CIS AWS Foundations, AWS Foundational Security Best Practices
+### Why the EBS flow stops where it does
 
-## How It Works
+Automate only what is **idempotent, non-destructive, and reversible**.
+Encrypting a volume in place is impossible; the real fix is a volume swap,
+which needs a maintenance window and application validation. So the Lambda
+does the safe preparation (encrypted snapshot copy, tagged and reported) and
+a human finishes: create a volume from the encrypted snapshot, swap it in,
+validate, then delete the original volume and the intermediate snapshot.
+The IAM policy enforces this — it grants no `ec2:DeleteVolume`,
+`ec2:DeleteSnapshot`, or `ec2:DetachVolume`.
 
-1. Config rules and GuardDuty evaluate every member account continuously.
-2. Findings flow into Security Hub in the security account, de-duplicated and scored.
-3. EventBridge matches findings that are on the approved auto-remediation list.
-4. The matching Lambda assumes a scoped cross-account role, re-checks the resource (to avoid acting on stale findings), applies the fix, and records before/after state.
-5. SNS notifies the owning team with what changed and how to request an exception; exceptions are time-boxed suppressions in Security Hub, not silent ignores.
-6. A weekly posture report tracks finding counts, mean-time-to-remediate, and repeat offenders per account.
+## Repository layout
 
-## Getting Started
+```
+.
+├── template.yaml                  # SAM template (3 functions, triggers, IAM)
+├── lambda/
+│   ├── common.py                  # logging, dry-run check, tagging, client factory
+│   ├── remediate_public_s3.py
+│   ├── remediate_open_sg.py
+│   └── remediate_unencrypted_ebs.py
+├── config/rules.json              # Config managed rules + remediation mapping
+├── config-rules.md
+├── eventbridge/patterns.json      # EventBridge event patterns
+├── iam/lambda-execution-policy.json
+└── tests/test_remediation.py      # unittest + mock, no AWS credentials needed
+```
 
-1. Enable AWS Organizations with a dedicated security/audit account.
-2. Delegate Security Hub, GuardDuty and Config administration to that account.
-3. Deploy the Config rule pack and remediation Lambdas with StackSets, starting in **dry-run / alert-only mode**.
-4. Review one week of would-be remediations, tune exceptions, then enable auto-fix rule by rule.
+## Deployment
 
-## Roadmap
+Prerequisites: AWS SAM CLI, AWS credentials for a **sandbox/dev account**,
+CloudTrail and AWS Config enabled in the target region (Config rules from
+`config/rules.json` created — via console, CLI, or your IaC of choice).
 
-- [ ] Additional remediations: public RDS snapshots, unused IAM access keys, CloudTrail gaps
-- [ ] Slack/Teams approval flow for medium-risk fixes
-- [ ] Posture dashboard (QuickSight) with per-team scorecards
-- [ ] SCP guardrails to prevent recurrence of the top findings
+```bash
+sam build
+# First deploy: dry-run is the default. Review CloudWatch logs before enabling.
+sam deploy --guided
+
+# After validating dry-run logs, enable real remediation:
+sam deploy --parameter-overrides DryRun=false
+```
+
+Optional parameters: `KmsKeyId` (customer-managed key for the encrypted
+snapshot copy) and `SnsTopicArn` (completion notifications). If you set them,
+also grant `kms:Encrypt/Decrypt/GenerateDataKey/CreateGrant` on that key
+and/or `sns:Publish` on that topic to the EBS function's role — see the
+comment in `template.yaml`.
+
+### Try it in a sandbox account
+
+1. Deploy with the default `DryRun=true`.
+2. Create a test bucket and try to make it public, or open port 22 to
+   `0.0.0.0/0` on a throwaway security group.
+3. Watch the function's CloudWatch log group: you should see a structured
+   `*_dry_run` JSON line describing the exact action it would take.
+4. Redeploy with `DryRun=false`, repeat, and confirm the bucket is blocked /
+   the rule is revoked within seconds.
+
+## Safety and dry-run
+
+- `DRY_RUN=true` is the deploy-time default; handlers check it before every
+  mutating call and return a summary dict with `status: "dry_run"`.
+- Handlers return structured summaries (`status`, `remediated`, `dry_run`, …)
+  and log one JSON line per decision — easy to alarm on in CloudWatch.
+- Already-compliant resources and unrecognised event shapes are skipped, not
+  errored, so duplicate Config + CloudTrail events are harmless.
+- Least-privilege IAM per function (see `template.yaml`): the S3 function
+  cannot read objects, the SG function can only describe/revoke, and the EBS
+  function cannot delete or detach anything.
+- All created snapshots are tagged `RemediatedBy=aws-cspm-auto-remediation`
+  plus the source volume ID, so cleanup and auditing are straightforward.
+
+## Testing
+
+Standard library only — no boto3 install and no AWS credentials required.
+Handlers accept injected clients, and `boto3` is imported lazily inside
+`common.get_client()`, so tests pass mocks instead.
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Coverage highlights: Config and CloudTrail event parsing, dry-run making no
+mutating calls, compliant-resource skips, IPv4/IPv6 and port-range matching
+for security groups (private rules and public 443 preserved), and the EBS
+snapshot → encrypted-copy flow asserting the original volume is **never**
+deleted or detached.
 
 ## Author
 
-**J Siva Jegathesan** — Senior AWS DevOps Engineer | Cloud Security Engineer
-[LinkedIn](https://www.linkedin.com/in/siva-j) · Chennai, India
+**J Siva Jegathesan** — Senior AWS DevOps / Cloud Security Engineer, Chennai.
+
+- Portfolio: https://sivasiva1997.github.io
+- LinkedIn: https://www.linkedin.com/in/siva-j
+- GitHub: https://github.com/sivasiva1997
+
+## License
+
+MIT — use it, adapt it, and please test in a sandbox account first.
