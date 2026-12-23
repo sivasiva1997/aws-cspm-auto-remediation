@@ -1,0 +1,124 @@
+{
+  "description": "EventBridge event patterns that trigger each remediation Lambda. Each function has a fast path (CloudTrail API call, near real-time) and a safety net (AWS Config compliance change, catches drift Config evaluates later). The same patterns are embedded in template.yaml.",
+  "remediate_open_sg": {
+    "description": "Ingress rule authorised on a security group; handler checks whether it opens a sensitive port to 0.0.0.0/0 or ::/0. Or Config flags restricted-ssh / restricted-common-ports.",
+    "patterns": [
+      {
+        "detail": {
+          "eventName": [
+            "AuthorizeSecurityGroupIngress"
+          ],
+          "eventSource": [
+            "ec2.amazonaws.com"
+          ]
+        },
+        "detail-type": [
+          "AWS API Call via CloudTrail"
+        ],
+        "source": [
+          "aws.ec2"
+        ]
+      },
+      {
+        "detail": {
+          "configRuleName": [
+            "restricted-ssh",
+            "restricted-common-ports"
+          ],
+          "newEvaluationResult": {
+            "complianceType": [
+              "NON_COMPLIANT"
+            ]
+          }
+        },
+        "detail-type": [
+          "Config Rules Compliance Change"
+        ],
+        "source": [
+          "aws.config"
+        ]
+      }
+    ]
+  },
+  "remediate_public_s3": {
+    "description": "Bucket made public via ACL/policy, or its public access block removed; or Config flags the bucket non-compliant.",
+    "patterns": [
+      {
+        "detail": {
+          "eventName": [
+            "PutBucketAcl",
+            "PutBucketPolicy",
+            "DeletePublicAccessBlock"
+          ],
+          "eventSource": [
+            "s3.amazonaws.com"
+          ]
+        },
+        "detail-type": [
+          "AWS API Call via CloudTrail"
+        ],
+        "source": [
+          "aws.s3"
+        ]
+      },
+      {
+        "detail": {
+          "configRuleName": [
+            "s3-bucket-public-read-prohibited",
+            "s3-bucket-public-write-prohibited"
+          ],
+          "newEvaluationResult": {
+            "complianceType": [
+              "NON_COMPLIANT"
+            ]
+          }
+        },
+        "detail-type": [
+          "Config Rules Compliance Change"
+        ],
+        "source": [
+          "aws.config"
+        ]
+      }
+    ]
+  },
+  "remediate_unencrypted_ebs": {
+    "description": "New EBS volume created (handler checks encryption), or Config flags encrypted-volumes non-compliant.",
+    "patterns": [
+      {
+        "detail": {
+          "eventName": [
+            "CreateVolume"
+          ],
+          "eventSource": [
+            "ec2.amazonaws.com"
+          ]
+        },
+        "detail-type": [
+          "AWS API Call via CloudTrail"
+        ],
+        "source": [
+          "aws.ec2"
+        ]
+      },
+      {
+        "detail": {
+          "configRuleName": [
+            "encrypted-volumes"
+          ],
+          "newEvaluationResult": {
+            "complianceType": [
+              "NON_COMPLIANT"
+            ]
+          }
+        },
+        "detail-type": [
+          "Config Rules Compliance Change"
+        ],
+        "source": [
+          "aws.config"
+        ]
+      }
+    ]
+  }
+}
