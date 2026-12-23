@@ -1,0 +1,101 @@
+{
+  "description": "AWS Config managed rules monitored by this project and how each finding is handled. Rules with a remediationFunction are auto-remediated by the Lambda in lambda/; the rest are detect-and-alert (fix manually or via a future handler).",
+  "rules": [
+    {
+      "managedRuleIdentifier": "S3_BUCKET_PUBLIC_READ_PROHIBITED",
+      "name": "s3-bucket-public-read-prohibited",
+      "remediation": "PutPublicAccessBlock with all four settings true",
+      "remediationFunction": "remediate_public_s3",
+      "resourceType": "AWS::S3::Bucket",
+      "severity": "critical"
+    },
+    {
+      "managedRuleIdentifier": "S3_BUCKET_PUBLIC_WRITE_PROHIBITED",
+      "name": "s3-bucket-public-write-prohibited",
+      "remediation": "PutPublicAccessBlock with all four settings true",
+      "remediationFunction": "remediate_public_s3",
+      "resourceType": "AWS::S3::Bucket",
+      "severity": "critical"
+    },
+    {
+      "managedRuleIdentifier": "S3_ACCOUNT_LEVEL_PUBLIC_ACCESS_BLOCKS_PERIODIC",
+      "name": "s3-account-level-public-access-blocks-periodic",
+      "remediation": "Manual: enable account-level S3 Block Public Access (one-time account setting)",
+      "remediationFunction": null,
+      "resourceType": "AWS::S3::AccountPublicAccessBlock",
+      "severity": "high"
+    },
+    {
+      "managedRuleIdentifier": "RESTRICTED_SSH",
+      "name": "restricted-ssh",
+      "remediation": "Revoke 0.0.0.0/0 and ::/0 ingress covering port 22",
+      "remediationFunction": "remediate_open_sg",
+      "resourceType": "AWS::EC2::SecurityGroup",
+      "severity": "critical"
+    },
+    {
+      "managedRuleIdentifier": "RESTRICTED_COMMON_PORTS",
+      "name": "restricted-common-ports",
+      "remediation": "Revoke 0.0.0.0/0 and ::/0 ingress covering 3389/3306/5432/6379/27017",
+      "remediationFunction": "remediate_open_sg",
+      "resourceType": "AWS::EC2::SecurityGroup",
+      "severity": "high"
+    },
+    {
+      "managedRuleIdentifier": "ENCRYPTED_VOLUMES",
+      "name": "encrypted-volumes",
+      "remediation": "Snapshot, copy snapshot with encryption, tag, notify; volume swap stays manual",
+      "remediationFunction": "remediate_unencrypted_ebs",
+      "resourceType": "AWS::EC2::Volume",
+      "severity": "high"
+    },
+    {
+      "managedRuleIdentifier": "EBS_SNAPSHOT_PUBLIC_RESTORABLE_CHECK",
+      "name": "ebs-snapshot-public-restorable-check",
+      "remediation": "Manual/alert: remove public create-volume permission from the snapshot",
+      "remediationFunction": null,
+      "resourceType": "AWS::EC2::Snapshot",
+      "severity": "critical"
+    },
+    {
+      "managedRuleIdentifier": "ROOT_ACCOUNT_MFA_ENABLED",
+      "name": "root-account-mfa-enabled",
+      "remediation": "Manual: enable MFA on the root account (cannot be automated safely)",
+      "remediationFunction": null,
+      "resourceType": "AWS::IAM::User",
+      "severity": "critical"
+    },
+    {
+      "managedRuleIdentifier": "IAM_USER_MFA_ENABLED",
+      "name": "iam-user-mfa-enabled",
+      "remediation": "Manual/alert: user enrols an MFA device",
+      "remediationFunction": null,
+      "resourceType": "AWS::IAM::User",
+      "severity": "high"
+    },
+    {
+      "managedRuleIdentifier": "CLOUD_TRAIL_ENABLED",
+      "name": "cloudtrail-enabled",
+      "remediation": "Manual: enable a multi-region trail with log file validation",
+      "remediationFunction": null,
+      "resourceType": "AWS::CloudTrail::Trail",
+      "severity": "high"
+    },
+    {
+      "managedRuleIdentifier": "VPC_FLOW_LOGS_ENABLED",
+      "name": "vpc-flow-logs-enabled",
+      "remediation": "Manual: enable VPC Flow Logs to CloudWatch Logs or S3",
+      "remediationFunction": null,
+      "resourceType": "AWS::EC2::VPC",
+      "severity": "medium"
+    },
+    {
+      "managedRuleIdentifier": "RDS_STORAGE_ENCRYPTED",
+      "name": "rds-storage-encrypted",
+      "remediation": "Manual: snapshot, copy with encryption, restore (maintenance window)",
+      "remediationFunction": null,
+      "resourceType": "AWS::RDS::DBInstance",
+      "severity": "high"
+    }
+  ]
+}
