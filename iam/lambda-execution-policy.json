@@ -1,0 +1,53 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketPublicAccessBlock"
+      ],
+      "Effect": "Allow",
+      "Resource": "arn:aws:s3:::*",
+      "Sid": "RemediatePublicS3"
+    },
+    {
+      "Action": [
+        "ec2:DescribeSecurityGroups",
+        "ec2:RevokeSecurityGroupIngress"
+      ],
+      "Effect": "Allow",
+      "Resource": "*",
+      "Sid": "RemediateOpenSecurityGroup"
+    },
+    {
+      "Action": [
+        "ec2:DescribeVolumes",
+        "ec2:CreateSnapshot",
+        "ec2:CopySnapshot",
+        "ec2:CreateTags"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:*:111122223333:volume/*",
+        "arn:aws:ec2:*:111122223333:snapshot/*"
+      ],
+      "Sid": "RemediateUnencryptedEbs"
+    },
+    {
+      "Action": "sns:Publish",
+      "Effect": "Allow",
+      "Resource": "arn:aws:sns:*:111122223333:cspm-alerts",
+      "Sid": "NotifyViaSns"
+    },
+    {
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Effect": "Allow",
+      "Resource": "arn:aws:logs:*:111122223333:log-group:/aws/lambda/cspm-*",
+      "Sid": "LambdaLogging"
+    }
+  ],
+  "Version": "2012-10-17"
+}
